@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  static-checks:
+    name: static-checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check JavaScript syntax
+        run: |
+          node --check engine.js
+          for f in scenarios/*.js; do node --check "$f"; done
+
+      - name: Check local links and scenario images
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          root = Path(".")
+          html = (root / "index.html").read_text(encoding="utf-8")
+          refs = re.findall(r'(?:href|src)="([^"]+)"', html)
+          refs += re.findall(r'from\s+"([^"]+)"', html)
+          missing = []
+          for ref in refs:
+              if ref.startswith(("http://", "https://", "//", "#", "mailto:", "tel:", "data:")):
+                  continue
+              clean = ref.split("?", 1)[0].split("#", 1)[0].lstrip("/")
+              if clean and not (root / clean).exists():
+                  missing.append(ref)
+          for scenario in sorted((root / "scenarios").glob("*.js")):
+              text = scenario.read_text(encoding="utf-8")
+              for image in re.findall(r'image:\s*"([^"]+)"', text):
+                  if not (root / "assets" / "images" / image).exists():
+                      missing.append(f"{scenario.name}: {image}")
+          if missing:
+              raise SystemExit("Missing local references: " + ", ".join(missing))
+          print("Local references and scenario images OK")
+          PY
